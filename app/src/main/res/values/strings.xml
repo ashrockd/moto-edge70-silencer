@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Moto AI Silencer</string>
+    <string name="app_subtitle">OnePlus-style Ring • Vibrate • Silent switch for the Moto Edge 70 AI Key</string>
+    <string name="trampoline_label">Silencer Toggle</string>
+    <string name="tile_label">Silencer</string>
+    <string name="shortcut_toggle_short">Toggle Silencer</string>
+    <string name="shortcut_toggle_long">Cycle Ring / Vibrate / Silent</string>
+
+    <string name="accessibility_service_label">Moto AI Silencer</string>
+    <string name="accessibility_service_description">Intercepts only your configured Motorola AI Key hardware presses to cycle Ring, Vibrate, and Silent modes with haptic feedback. Does not read screen content, text input, or connect to the internet.</string>
+
+    <string name="mode_ring">Ring</string>
+    <string name="mode_vibrate">Vibrate</string>
+    <string name="mode_silent">Silent</string>
+    <string name="mode_dnd">Do Not Disturb</string>
+
+    <string name="adb_redkey_cmd">adb shell am start -n com.motorola.mykey/.activity.RedKeyActivity</string>
+</resources>

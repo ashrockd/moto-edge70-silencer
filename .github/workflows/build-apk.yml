@@ -1,0 +1,104 @@
+name: Build & Release APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 35 and build-tools 35.0.0
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Compute version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=moto-edge70-silencer-v${VER}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: |
+          ./gradlew assembleDebug \
+            -PAPP_VERSION_NAME="${{ steps.version.outputs.name }}" \
+            -PAPP_VERSION_CODE="${{ steps.version.outputs.code }}" \
+            --stacktrace
+
+      - name: Stage APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/${{ steps.version.outputs.apk_name }}"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/moto-edge70-silencer-latest.apk"
+          ls -lh dist/
+          sha256sum dist/*
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: moto-edge70-silencer-apk
+          path: dist/${{ steps.version.outputs.apk_name }}
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: Moto Edge 70 Silencer v${{ steps.version.outputs.name }}
+          make_latest: "true"
+          body: |
+            ## Moto Edge 70 AI Key Silencer (v${{ steps.version.outputs.name }})
+
+            Turn the Motorola Edge 70 AI Key into a OnePlus-style **Ring → Vibrate → Silent** hardware switch (no root, Android 16/17).
+
+            ### Download
+            - **`${{ steps.version.outputs.apk_name }}`** (or `moto-edge70-silencer-latest.apk`)
+
+            ### First-time Android 16/17 sideload setup
+            1. Download and install the APK.
+            2. Open **Moto AI Silencer** and follow the setup checklist:
+               - Grant **Notification Policy Access** (required for Silent mode).
+               - Open **App Info → ⋮ → Allow restricted settings** (required once for sideloaded Accessibility apps on Android 13–17).
+               - Enable **Moto AI Silencer** in **Settings → Accessibility**.
+               - Set **Settings → Gestures → AI Key** actions to **No action** so Moto AI doesn't conflict.
+            3. Tap **Detect AI Key**, hold your AI Key once to bind it, and you're ready!
+            4. If anything acts up, leave **Verbose Debug Logging** ON and tap **Copy Debug Report** or **Share Log** to send the report.
+          files: |
+            dist/${{ steps.version.outputs.apk_name }}
+            dist/moto-edge70-silencer-latest.apk

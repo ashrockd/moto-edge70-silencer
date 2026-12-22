@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal OnePlus-style alert slider pill + bell-off mark -->
+    <path
+        android:fillColor="#1F2937"
+        android:pathData="M34,34 h40 a10,10 0 0 1 10,10 v20 a10,10 0 0 1 -10,10 h-40 a10,10 0 0 1 -10,-10 v-20 a10,10 0 0 1 10,-10 z" />
+    <!-- Slider notch -->
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M33,40 h18 a5,5 0 0 1 5,5 v18 a5,5 0 0 1 -5,5 h-18 a5,5 0 0 1 -5,-5 v-18 a5,5 0 0 1 5,-5 z" />
+    <!-- Tactile ridges -->
+    <path
+        android:fillColor="#991B1B"
+        android:pathData="M37,46 h10 v2 h-10 z M37,53 h10 v2 h-10 z M37,60 h10 v2 h-10 z" />
+    <!-- Middle & right dots (Vibrate / Ring) -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M65,54 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M75,54 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>
