@@ -8,53 +8,54 @@ Turn the Motorola Edge 70's dedicated **AI Key** into a **OnePlus-style Ring →
 
 Grab the latest prebuilt APK from [**GitHub Releases (Latest)**](https://github.com/ashrockd/moto-edge70-silencer/releases/latest) (`moto-edge70-silencer-latest.apk`).
 
-## Features
+> **Upgrading from v1.0.2 to v1.1+:** Uninstall `v1.0.2` once before installing `v1.1+` (v1.1 introduces a deterministic CI signing keystore so all future updates install cleanly in place).
 
-- **OnePlus-style 3-way cycle**: `Ring → Vibrate → Silent → Ring` (optional 4-way mode including **Do Not Disturb**).
-- **Long Press primary gesture**: defaults to **450 ms** hold (adjustable 250–1000 ms) so pocket presses won't flip your ringer. Single press and double press are also configurable.
-- **Distinct silent-safe haptics**: unique tactile pulse per mode using `VibrationAttributes.USAGE_HARDWARE_FEEDBACK` (API 33+) / `USAGE_ACCESSIBILITY` (API 29–32) so you still feel the buzz even when switching into or out of Silent mode.
-- **Primary trigger — Accessibility Service**: dynamically binds your AI Key's exact `keyCode` & `scanCode` (works even if Motorola uses `KEYCODE_UNKNOWN` with a vendor scanCode). Zero screen-content reading (`canRetrieveWindowContent="false"`).
-- **Screen-off support**: brief partial wake lock ensures the long-press timer completes while the screen is off in your pocket.
-- **Optional `RedKeyActivity` Helper**: one-tap launcher for Motorola's hidden `com.motorola.mykey/.activity.RedKeyActivity`, copyable ADB command, transparent no-UI `ToggleTrampolineActivity`, and an optional launcher icon alias toggle.
-- **Bonus Quick Settings Tile**: see and cycle your mode right from the Quick Settings shade.
-- **Built-in Verbose Debug Logs**: persistent offline ring-buffer log + crash capture + **Copy Report** / **Share `.txt`** export (includes device info, Android 17 build fingerprint, permissions, `com.motorola.mykey` status, key events, gesture timing, and ringer/haptic results).
+## Why Motorola Edge 70 / Android 17 Needs Special Handling
+
+On Moto Edge 70 (`Android 17`, `com.motorola.mykey v2.1+`), Motorola's `system_server` (`MykeyGestureManager`) consumes raw `gpio-keys` events before `AccessibilityService.onKeyEvent()` can see them, and `RedKeyActivity` may no longer be present.
+
+**Moto AI Silencer v1.1+** handles this in two ways:
+1. **Walkie-Talkie / PTT Broadcast Interception (Long Press + Screen Off):**
+   - Listens for Motorola's `android.intent.action.PTT.down` and `android.intent.action.PTT.up` broadcasts inside the Accessibility Service.
+   - Includes a calibrated **Android 17 instant `PTT.up` quirk filter** (works around Motorola's Android 17 regression that emits an instant ghost `PTT.up` alongside `PTT.down`).
+2. **Android 17 Built-In `Double Press → Launch App` (Zero ADB):**
+   - Toggle **"Expose 'Silencer Toggle' launcher icon"** in Card 4, then go to **Settings → Gestures → Physical Key → AI Key → Double Press → Launch App → Silencer Toggle**.
+   - Launches `ToggleTrampolineActivity` transparently with zero UI flash and cycles **Ring → Vibrate → Silent** with distinct haptics.
+
+## Installing Safely (Play Protect Enhanced Fraud Protection)
+
+In India and 185+ markets, Google Play Protect's Enhanced Fraud Protection blocks browser/file-manager installs of *any* sideloaded APK declaring `BIND_ACCESSIBILITY_SERVICE`.
+
+- **Recommended (keeps Play Protect ON):** install via ADB:
+  ```bash
+  adb install moto-edge70-silencer-latest.apk
+  ```
+- **Alternative (on-phone):** pause *Play Protect → ⚙ → Scan apps with Play Protect*, install from Files, then turn Play Protect right back ON.
 
 ## Setup (Moto Edge 70 — Android 17, No Root)
 
-1. **Install** `moto-edge70-silencer-latest.apk`.
-2. Open **Moto AI Silencer** and complete the checklist:
-   - Grant **Notification Policy Access** (required by Android to toggle Silent / DND).
-   - **Android 13–17 sideload step**: if Accessibility is greyed out as *"Restricted setting"*, tap **Open App Info → ⋮ (top right) → Allow restricted settings**.
-   - Tap **Enable** and turn on **Moto AI Silencer** in **Settings → Accessibility**.
-   - Set **Settings → Gestures → AI Key** actions to **No action** so Moto AI doesn't conflict.
-   - Optionally allow **Unrestricted** battery optimization for snappy screen-off holds.
-3. Tap **Detect AI Key**, press your AI Key once, and it binds automatically.
-4. **Long-press** your AI Key to cycle `Ring → Vibrate → Silent` with distinct haptic pulses!
+1. Open **Moto AI Silencer** and complete **1. Setup Checklist**:
+   - Grant **Notification Policy Access** (required for Silent / DND).
+   - Enable **Accessibility Service** (if greyed out as *"Restricted setting"*, tap **Open App Info → ⋮ → Allow restricted settings** first).
+   - Allow **Unrestricted** battery optimization.
+   - Enable **Walkie-Talkie** routing (either via **Open RedKey / MyKey**, or via ADB:
+     ```bash
+     adb shell settings put system ptt_enable 1 && adb shell settings put system tap_app_quick_press_hold android.intent.action.PTT
+     ```
+     OR use **Double Press → Launch App → Silencer Toggle** under **Settings → Gestures → Physical Key → AI Key**).
+2. Tap **Detect AI Key**, press & hold your AI Key for ~0.5s, and release so Android 17 PTT timing auto-calibrates.
+3. **Long-press** your AI Key to cycle **Ring → Vibrate → Silent** with distinct haptic pulses!
 
-### Optional: `RedKeyActivity` Helper
+## Sending Verbose Debug Logs
 
-If Motorola's firmware ever restricts Accessibility key filtering, you can also use the **Optional RedKeyActivity Helper** card inside the app:
-- Tap **Open RedKeyActivity**, or run over ADB:
-  ```bash
-  adb shell am start -n com.motorola.mykey/.activity.RedKeyActivity
-  ```
-- If `RedKeyActivity` only shows launcher apps, toggle **"Expose 'Silencer Toggle' launcher icon"** inside the app and select **Silencer Toggle**.
-
-## Sending Debug Logs
-
-Verbose logging is enabled by default in v1.0 builds:
-- Open the app → scroll to **5. Verbose Debug Logs**.
-- Press/hold your AI Key a few times so the exact `keyCode` / `scanCode`, gesture timings, and ringer results are captured.
-- Tap **Copy Report** (paste directly in an issue/chat) or **Share `.txt`**.
-- Hardware typing keys (`A–Z`, `0–9`, `Space`, `Enter`, `Backspace`) are skipped automatically for privacy, and the app has **no internet permission**.
+Open the app → **5. Verbose Debug Logs** → tap **Copy Report** or **Share `.txt`**.
+Includes: Android build fingerprint, `com.motorola.mykey` activities/receivers/services, Motorola key system settings, `InputDevice` list, PTT broadcasts & millisecond deltas, and uncaught crashes — 100% offline.
 
 ## Building Locally
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
-
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## License
 

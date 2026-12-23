@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.ArrayAdapter
@@ -40,9 +41,26 @@ class MainActivity : AppCompatActivity() {
     private var suppressModeToggle = false
     private var logRefreshScheduled = false
 
+    // Foreground PTT calibration state while capture dialog is open
+    private var pttCaptureDownAtMs: Long = -1L
+    private var pttCaptureUpCount: Int = 0
+    private var pttCaptureSawInstantUp: Boolean = false
+    private var pttFinalizeRunnable: Runnable? = null
+
     private val ringerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             updateCurrentModeUi()
+        }
+    }
+
+    private val uiPttReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val action = intent.action ?: return
+            val recvMs = SystemClock.elapsedRealtime()
+            DebugLog.i("Capture(UI-PTT)", "Foreground broadcast action=$action recvMs=$recvMs")
+            if (captureDialog?.isShowing == true) {
+                onPttCaptured(action, recvMs)
+            }
         }
     }
 
@@ -51,7 +69,6 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Edge-to-edge safe inset padding for Android 15/16/17
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootScroll) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.updatePadding(
@@ -79,22 +96,38 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val filter = IntentFilter().apply {
+        val ringerFilter = IntentFilter().apply {
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction("android.app.action.INTERRUPTION_FILTER_CHANGED")
         }
         ContextCompat.registerReceiver(
             this,
             ringerReceiver,
-            filter,
+            ringerFilter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+
+        val pttFilter = IntentFilter().apply {
+            addAction(RedKeyHelper.ACTION_PTT_DOWN)
+            addAction(RedKeyHelper.ACTION_PTT_UP)
+            addAction(RedKeyHelper.ACTION_PTT_SINGLE)
+            addAction(RedKeyHelper.ACTION_MOTO_PTT_DOWN)
+            addAction(RedKeyHelper.ACTION_MOTO_PTT_UP)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            uiPttReceiver,
+            pttFilter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+
         refreshAllUi()
     }
 
     override fun onPause() {
         super.onPause()
         runCatching { unregisterReceiver(ringerReceiver) }
+        runCatching { unregisterReceiver(uiPttReceiver) }
         stopCaptureMode()
     }
 
@@ -105,7 +138,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Fallback capture if the user presses a key while the Detect dialog is open
         if (captureDialog?.isShowing == true) {
             val deviceName = event.device?.name ?: "unknown"
             val keyName = KeyEvent.keyCodeToString(event.keyCode)
@@ -166,9 +198,8 @@ class MainActivity : AppCompatActivity() {
             openIntentSafe(intent)
         }
         binding.btnOpenMotoGestures.setOnClickListener {
-            // Try general settings; Motorola exposes AI Key under Settings -> Gestures -> AI Key
             openIntentSafe(Intent(Settings.ACTION_SETTINGS))
-            toast("Go to Gestures → AI Key → set actions to 'No action'")
+            toast("Go to Gestures → Physical Key → AI Key")
         }
         binding.btnBatteryOpt.setOnClickListener {
             @SuppressLint("BatteryLife")
@@ -179,6 +210,32 @@ class MainActivity : AppCompatActivity() {
                 openIntentSafe(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
+        binding.btnSetupMotoPtt.setOnClickListener {
+            showMotoPttSetupDialog()
+        }
+    }
+
+    private fun showMotoPttSetupDialog() {
+        val pttState = RedKeyHelper.isMotoPttEnabled(this)
+        val statusText = when (pttState) {
+            true -> "Walkie-Talkie mode is currently ENABLED (ptt_enable=1)!\n\nTap 'Detect AI Key' and hold your button for 0.5s to bind & calibrate."
+            false, null -> "Motorola's system_server blocks raw AI Key events from AccessibilityService on Edge 70.\n\n" +
+                "To enable Long Press on the AI Key:\n" +
+                "• Option 1: Open RedKey / MyKey and select Walkie-Talkie (if present on your build).\n" +
+                "• Option 2 (Android 17 if RedKeyActivity was removed): Run this over ADB once:\n" +
+                RedKeyHelper.ADB_WALKIE_TALKIE_COMMAND + "\n\n" +
+                "• Option 3 (Zero-ADB Android 17 built-in): Toggle 'Expose Silencer Toggle launcher icon' in Card 4, then go to Settings → Gestures → Physical Key → AI Key → Double Press → Launch App → Silencer Toggle."
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Moto Edge 70 AI Key Routing")
+            .setMessage(statusText)
+            .setPositiveButton("Open RedKey / MyKey") { _, _ -> launchRedKeyWithGuidance() }
+            .setNeutralButton("Copy PTT ADB") { _, _ ->
+                copyText("Walkie-Talkie ADB Command", RedKeyHelper.ADB_WALKIE_TALKIE_COMMAND)
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun setupKeyBindingCard() {
@@ -191,25 +248,110 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCaptureMode() {
-        val hint = if (AiKeyAccessibilityService.isRunning) {
-            "Accessibility service is active.\n\nPress your Motorola AI Key once now.\n(Tip: Volume/Back are ignored if you tap Back to cancel.)"
-        } else {
-            "Accessibility service is NOT connected yet — I can still listen while this dialog is open, " +
-                "but for best results enable Accessibility first.\n\nPress your AI Key now."
+        pttCaptureDownAtMs = -1L
+        pttCaptureUpCount = 0
+        pttCaptureSawInstantUp = false
+        pttFinalizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pttFinalizeRunnable = null
+
+        val pttEnabled = RedKeyHelper.isMotoPttEnabled(this)
+        val hint = buildString {
+            append("Listening for Motorola PTT broadcasts AND hardware KeyEvents...\n\n")
+            if (pttEnabled == true) {
+                append("• Walkie-Talkie (ptt_enable=1): ACTIVE\n")
+                append("• Press AND HOLD your AI Key for ~0.5s, then release so I can calibrate Android 17 timing.")
+            } else {
+                append("• Walkie-Talkie (ptt_enable): ${pttEnabled ?: "unset/off"}\n")
+                append("• Press your AI Key now. If nothing detects, Motorola is consuming the key in system_server — tap 'Setup Routing' to enable Walkie-Talkie or Android 17 Double-Press Launch App.")
+            }
         }
 
         val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Press AI Key to Bind")
+            .setTitle("Press & Hold AI Key to Bind")
             .setMessage(hint)
+            .setNeutralButton("Setup Routing") { _, _ ->
+                stopCaptureMode()
+                showMotoPttSetupDialog()
+            }
             .setNegativeButton("Cancel") { _, _ -> stopCaptureMode() }
             .setOnCancelListener { stopCaptureMode() }
             .show()
 
         captureDialog = dialog
-        AiKeyAccessibilityService.captureListener = { captured ->
+        AiKeyAccessibilityService.keyCaptureListener = { captured ->
             runOnUiThread { onKeyCaptured(captured) }
         }
-        DebugLog.i("Capture", "Entered key capture mode (serviceRunning=${AiKeyAccessibilityService.isRunning})")
+        AiKeyAccessibilityService.pttCaptureListener = { action, recvMs ->
+            runOnUiThread { onPttCaptured(action, recvMs) }
+        }
+        DebugLog.i(
+            "Capture",
+            "Entered key capture mode (serviceRunning=${AiKeyAccessibilityService.isRunning}, pttEnable=$pttEnabled)"
+        )
+    }
+
+    private fun onPttCaptured(action: String, recvMs: Long) {
+        if (captureDialog == null) return
+
+        when (action) {
+            RedKeyHelper.ACTION_PTT_DOWN,
+            RedKeyHelper.ACTION_MOTO_PTT_DOWN -> {
+                pttCaptureDownAtMs = recvMs
+                pttCaptureUpCount = 0
+                pttCaptureSawInstantUp = false
+                pttFinalizeRunnable?.let { mainHandler.removeCallbacks(it) }
+                captureDialog?.setMessage(
+                    "PTT.down detected!\n\nKeep holding briefly (~0.5s) then release to finish Android 17 calibration..."
+                )
+                // Safety auto-finalize after 2.5s if release broadcast is never emitted
+                val fallback = Runnable { finalizePttCapture() }
+                pttFinalizeRunnable = fallback
+                mainHandler.postDelayed(fallback, 2500L)
+            }
+
+            RedKeyHelper.ACTION_PTT_UP,
+            RedKeyHelper.ACTION_MOTO_PTT_UP -> {
+                if (pttCaptureDownAtMs < 0L) return
+                pttCaptureUpCount++
+                val delta = (recvMs - pttCaptureDownAtMs).coerceAtLeast(0L)
+                DebugLog.i("Capture(PTT)", "PTT.up #$pttCaptureUpCount delta=${delta}ms")
+                if (pttCaptureUpCount == 1 && delta <= PttGestureAdapter.DEFAULT_GHOST_UP_WINDOW_MS) {
+                    pttCaptureSawInstantUp = true
+                    // Wait briefly for the real physical release PTT.up (or user release)
+                    return
+                }
+                finalizePttCapture()
+            }
+
+            RedKeyHelper.ACTION_PTT_SINGLE -> {
+                pttCaptureSawInstantUp = false
+                finalizePttCapture()
+            }
+        }
+    }
+
+    private fun finalizePttCapture() {
+        if (captureDialog == null) return
+        val ghostDetected = if (pttCaptureUpCount >= 2 || pttCaptureSawInstantUp) {
+            true
+        } else if (pttCaptureUpCount == 1) {
+            false
+        } else {
+            null
+        }
+        stopCaptureMode()
+        prefs.saveBoundPtt(ghostDetected)
+        updateBoundKeyUi()
+        updateChecklistUi()
+        if (prefs.hapticsEnabled) {
+            RingerController.playModeHaptic(this, AlertMode.VIBRATE)
+        }
+        val calLabel = when (ghostDetected) {
+            true -> "Android 17 instant-UP quirk calibrated ON"
+            false -> "clean PTT calibrated"
+            null -> "default PTT timing"
+        }
+        toast("Bound to Moto PTT ($calLabel)")
     }
 
     private fun onKeyCaptured(captured: AiKeyAccessibilityService.CapturedKey) {
@@ -229,7 +371,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopCaptureMode() {
-        AiKeyAccessibilityService.captureListener = null
+        AiKeyAccessibilityService.keyCaptureListener = null
+        AiKeyAccessibilityService.pttCaptureListener = null
+        pttFinalizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pttFinalizeRunnable = null
+        pttCaptureDownAtMs = -1L
         captureDialog?.let {
             if (it.isShowing) it.dismiss()
         }
@@ -238,28 +384,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupGestureControls() {
         val actions = KeyAction.entries.toList()
-        val labels = actions.map { it.label }
+        val actionLabels = actions.map { it.label }
 
-        fun bindDropdown(
+        fun bindActionDropdown(
             view: android.widget.AutoCompleteTextView,
             current: KeyAction,
             onSelected: (KeyAction) -> Unit
         ) {
-            val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+            val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, actionLabels)
             view.setAdapter(adapter)
             view.setText(current.label, false)
             view.setOnItemClickListener { _, _, position, _ ->
                 val picked = actions[position]
                 onSelected(picked)
-                DebugLog.i("Config", "Updated dropdown to ${picked.prefValue}")
+                DebugLog.i("Config", "Updated gesture action to ${picked.prefValue}")
             }
         }
 
-        bindDropdown(binding.ddLongPress, prefs.longPressAction) { prefs.longPressAction = it }
-        bindDropdown(binding.ddDoublePress, prefs.doublePressAction) { prefs.doublePressAction = it }
-        bindDropdown(binding.ddSinglePress, prefs.singlePressAction) { prefs.singlePressAction = it }
+        bindActionDropdown(binding.ddLongPress, prefs.longPressAction) { prefs.longPressAction = it }
+        bindActionDropdown(binding.ddDoublePress, prefs.doublePressAction) { prefs.doublePressAction = it }
+        bindActionDropdown(binding.ddSinglePress, prefs.singlePressAction) { prefs.singlePressAction = it }
 
-        binding.sliderLongPressMs.value = prefs.longPressMs.toFloat().coerceIn(250f, 1000f)
+        val quirks = PttQuirkMode.entries.toList()
+        val quirkAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, quirks.map { it.label })
+        binding.ddPttQuirk.setAdapter(quirkAdapter)
+        binding.ddPttQuirk.setText(prefs.pttQuirkMode.label, false)
+        binding.ddPttQuirk.setOnItemClickListener { _, _, position, _ ->
+            val picked = quirks[position]
+            prefs.pttQuirkMode = picked
+            DebugLog.i("Config", "pttQuirkMode=${picked.prefValue} (activeFilter=${prefs.shouldFilterPttGhostUp()})")
+            updateBoundKeyUi()
+        }
+
+        binding.sliderLongPressMs.value = prefs.longPressMs.toFloat().coerceIn(150f, 1000f)
         binding.tvLongPressMs.text = "Long press duration: ${prefs.longPressMs} ms"
         binding.sliderLongPressMs.addOnChangeListener { _, value, fromUser ->
             val ms = value.toInt()
@@ -305,32 +462,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupRedKeyCard() {
-        binding.btnOpenRedKey.setOnClickListener {
-            val result = RedKeyHelper.launchRedKeyActivity(this)
-            result.onFailure { err ->
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Could not open RedKeyActivity")
-                    .setMessage(
-                        "Motorola may restrict launching it directly on your firmware (${err.javaClass.simpleName}).\n\n" +
-                            "Try running this command over ADB instead:\n${RedKeyHelper.ADB_COMMAND}\n\n" +
-                            "The failure details were also added to your Debug Log."
-                    )
-                    .setPositiveButton("Copy ADB") { _, _ ->
-                        copyText("ADB Command", RedKeyHelper.ADB_COMMAND)
-                    }
-                    .setNegativeButton("OK", null)
-                    .show()
-            }
-        }
+        binding.btnOpenRedKey.setOnClickListener { launchRedKeyWithGuidance() }
 
         binding.btnCopyAdb.setOnClickListener {
-            copyText("ADB Command", RedKeyHelper.ADB_COMMAND)
+            copyText("Walkie-Talkie ADB Command", RedKeyHelper.ADB_WALKIE_TALKIE_COMMAND)
         }
 
         binding.swLauncherAlias.isChecked = RedKeyHelper.isLauncherAliasEnabled(this)
         binding.swLauncherAlias.setOnCheckedChangeListener { _, isChecked ->
             RedKeyHelper.setLauncherAliasEnabled(this, isChecked)
             toast(if (isChecked) "'Silencer Toggle' icon enabled" else "'Silencer Toggle' icon hidden")
+        }
+    }
+
+    private fun launchRedKeyWithGuidance() {
+        val result = RedKeyHelper.launchRedKeyActivity(this)
+        result.onSuccess { launched ->
+            toast("Opened $launched")
+        }.onFailure { err ->
+            MaterialAlertDialogBuilder(this)
+                .setTitle("RedKeyActivity unavailable on this build")
+                .setMessage(
+                    "Motorola removed or unexported RedKeyActivity on Android 17 (${err.javaClass.simpleName}).\n\n" +
+                        "You have two alternatives:\n" +
+                        "1) Enable Walkie-Talkie mode over ADB (gives Long Press + Screen-Off):\n${RedKeyHelper.ADB_WALKIE_TALKIE_COMMAND}\n\n" +
+                        "2) Or zero-ADB built-in Android 17 option:\n" +
+                        "Turn on 'Expose Silencer Toggle launcher icon' below, then set Settings → Gestures → Physical Key → AI Key → Double Press → Launch App → Silencer Toggle.\n\n" +
+                        "Please also tap 'Copy Report' in Card 5 — v1.1.0 dumps all activities inside com.motorola.mykey v2.1.0!"
+                )
+                .setPositiveButton("Copy PTT ADB") { _, _ ->
+                    copyText("Walkie-Talkie ADB Command", RedKeyHelper.ADB_WALKIE_TALKIE_COMMAND)
+                }
+                .setNegativeButton("OK", null)
+                .show()
         }
     }
 
@@ -430,7 +594,7 @@ class MainActivity : AppCompatActivity() {
         val a11yLive = AiKeyAccessibilityService.isRunning
         val a11ySetting = DebugLog.isAccessibilitySettingEnabled(this)
         binding.tvAccessibilityStatus.text = when {
-            a11yLive -> "Connected & filtering hardware keys"
+            a11yLive -> "Connected & listening for PTT / hardware keys"
             a11ySetting -> "Enabled in Settings, waiting to bind"
             else -> "Disabled — tap Enable to turn on"
         }
@@ -442,15 +606,44 @@ class MainActivity : AppCompatActivity() {
         binding.tvBatteryStatus.text = if (batteryOk) "Unrestricted" else "Optimized — may delay screen-off hold"
         binding.tvBatteryStatus.setTextColor(if (batteryOk) okColor else warnColor)
         binding.btnBatteryOpt.text = if (batteryOk) "OK" else "Allow"
+
+        val pttOn = RedKeyHelper.isMotoPttEnabled(this)
+        binding.tvMotoPttStatus.text = when (pttOn) {
+            true -> "Walkie-Talkie active (ptt_enable=1)"
+            false -> "Walkie-Talkie OFF — tap Setup for PTT or Double-Press App"
+            null -> "Not set (ptt_enable=null) — tap Setup for options"
+        }
+        binding.tvMotoPttStatus.setTextColor(if (pttOn == true) okColor else warnColor)
+        binding.btnSetupMotoPtt.text = if (pttOn == true) "OK" else "Setup"
     }
 
     private fun updateBoundKeyUi() {
-        binding.tvBoundKey.text = if (prefs.hasBoundKey) {
-            "keyCode:  ${prefs.boundKeyCode} (${prefs.boundKeyName})\n" +
-                "scanCode: ${prefs.boundScanCode}\n" +
-                "device:   ${prefs.boundDeviceName}"
-        } else {
-            "Not bound yet — tap 'Detect AI Key' and press your Moto Edge 70 AI button."
+        binding.tvBoundKey.text = when (prefs.triggerSource) {
+            TriggerSource.PTT -> {
+                val cal = when (prefs.pttGhostUpCalibrated) {
+                    1 -> "Android 17 instant-UP detected"
+                    0 -> "clean PTT.down/up"
+                    else -> if (prefs.shouldFilterPttGhostUp()) "auto Android 17 filter" else "standard"
+                }
+                "source:  Motorola Walkie-Talkie (PTT.down / PTT.up)\n" +
+                    "quirk:   $cal (mode=${prefs.pttQuirkMode.prefValue})"
+            }
+
+            TriggerSource.KEY_EVENT -> {
+                "source:   Accessibility KeyEvent\n" +
+                    "keyCode:  ${prefs.boundKeyCode} (${prefs.boundKeyName})\n" +
+                    "scanCode: ${prefs.boundScanCode}\n" +
+                    "device:   ${prefs.boundDeviceName}"
+            }
+
+            TriggerSource.UNSET -> {
+                val pttOn = RedKeyHelper.isMotoPttEnabled(this)
+                if (pttOn == true) {
+                    "Walkie-Talkie (ptt_enable=1) is active! Tap 'Detect AI Key' and hold once to bind & calibrate."
+                } else {
+                    "Not bound yet — tap 'Detect AI Key', or complete 'Moto Walkie-Talkie / Key Routing' above."
+                }
+            }
         }
     }
 

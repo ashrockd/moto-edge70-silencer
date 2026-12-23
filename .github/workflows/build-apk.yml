@@ -47,7 +47,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.0.${GITHUB_RUN_NUMBER}"
+            VER="1.1.${GITHUB_RUN_NUMBER}"
           fi
           echo "name=${VER}" >> "$GITHUB_OUTPUT"
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -90,18 +90,20 @@ jobs:
 
             Turn the Motorola Edge 70 AI Key into a OnePlus-style **Ring → Vibrate → Silent** hardware switch (no root, Android 16/17).
 
+            ### What's new in v1.1
+            - **Motorola Walkie-Talkie (`PTT.down` / `PTT.up`) receiver** inside the Accessibility Service — catches the AI Key even when Motorola's `system_server` consumes raw `KeyEvent`s.
+            - **Android 17 instant `PTT.up` quirk workaround + auto-calibration** during key detection.
+            - **Expanded `com.motorola.mykey` v2.1 diagnostics**: lists all MyKey activities/receivers/services and Motorola key system settings in the debug report.
+            - **Deterministic CI signing keystore**: future updates install cleanly over v1.1+ *(uninstall v1.0.2 once before installing v1.1+)*.
+
             ### Download
             - **`${{ steps.version.outputs.apk_name }}`** (or `moto-edge70-silencer-latest.apk`)
 
-            ### First-time Android 16/17 sideload setup
-            1. Download and install the APK.
-            2. Open **Moto AI Silencer** and follow the setup checklist:
-               - Grant **Notification Policy Access** (required for Silent mode).
-               - Open **App Info → ⋮ → Allow restricted settings** (required once for sideloaded Accessibility apps on Android 13–17).
-               - Enable **Moto AI Silencer** in **Settings → Accessibility**.
-               - Set **Settings → Gestures → AI Key** actions to **No action** so Moto AI doesn't conflict.
-            3. Tap **Detect AI Key**, hold your AI Key once to bind it, and you're ready!
-            4. If anything acts up, leave **Verbose Debug Logging** ON and tap **Copy Debug Report** or **Share Log** to send the report.
+            ### Install Tip (Play Protect Enhanced Fraud Protection)
+            If Chrome/Files blocks installation because the app declares Accessibility, install cleanly via ADB (keeps Play Protect ON):
+            ```bash
+            adb install moto-edge70-silencer-latest.apk
+            ```
           files: |
             dist/${{ steps.version.outputs.apk_name }}
             dist/moto-edge70-silencer-latest.apk

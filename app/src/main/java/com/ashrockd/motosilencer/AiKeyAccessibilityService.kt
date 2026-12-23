@@ -10,14 +10,22 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 
 /**
- * Primary hardware key interceptor for the Motorola Edge 70 AI Key.
+ * Primary interceptor for the Motorola Edge 70 AI Key.
  *
- * Privacy: does NOT read screen content (canRetrieveWindowContent=false),
+ * Supports BOTH:
+ * 1. Motorola Walkie-Talkie / Push-To-Talk system broadcasts (`PTT.down` / `PTT.up`),
+ *    which Motorola's `MykeyGestureManager` emits when Walkie-Talkie mode is enabled
+ *    (required on Edge 70 / Android 16–17 because `system_server` consumes the raw KeyEvent).
+ * 2. Direct hardware `KeyEvent` filtering via `onKeyEvent` (for firmware/Shizuku setups
+ *    that pass raw `KeyEvent`s to Accessibility services).
+ *
+ * Privacy: does NOT read screen content (`canRetrieveWindowContent=false`),
  * subscribes to NO accessibility UI events, and has NO INTERNET permission.
  */
 class AiKeyAccessibilityService : AccessibilityService() {
@@ -25,12 +33,79 @@ class AiKeyAccessibilityService : AccessibilityService() {
     private lateinit var prefs: AppPrefs
     private lateinit var powerManager: PowerManager
     private lateinit var gestureDetector: KeyGestureDetector
+    private lateinit var pttAdapter: PttGestureAdapter
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             DebugLog.v("Service", "Screen broadcast: ${intent.action}")
+        }
+    }
+
+    private val pttReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val action = intent.action ?: return
+            val recvMs = SystemClock.elapsedRealtime()
+            val isInteractive = powerManager.isInteractive
+            val extrasSummary = intent.extras?.keySet()?.joinToString(",") { key ->
+                @Suppress("DEPRECATION")
+                "$key=${intent.extras?.get(key)}"
+            } ?: "none"
+
+            DebugLog.i(
+                "PTT",
+                "Broadcast action=$action recvMs=$recvMs interactive=$isInteractive extras=[$extrasSummary]"
+            )
+
+            // Forward to MainActivity capture dialog when actively calibrating/detecting
+            val pttCapture = pttCaptureListener
+            if (pttCapture != null) {
+                mainHandler.post { pttCapture(action, recvMs) }
+                return
+            }
+
+            if (!prefs.allowScreenOff && !isInteractive) {
+                DebugLog.v("PTT", "Ignored $action because allowScreenOff=false and screen is off")
+                return
+            }
+
+            val shouldHandlePtt = prefs.triggerSource == TriggerSource.PTT ||
+                (prefs.triggerSource == TriggerSource.UNSET && RedKeyHelper.isMotoPttEnabled(this@AiKeyAccessibilityService) == true)
+
+            if (!shouldHandlePtt) {
+                DebugLog.v(
+                    "PTT",
+                    "Received $action but triggerSource=${prefs.triggerSource.prefValue}; tap Detect AI Key to bind PTT"
+                )
+                return
+            }
+
+            when (action) {
+                RedKeyHelper.ACTION_PTT_DOWN,
+                RedKeyHelper.ACTION_MOTO_PTT_DOWN -> {
+                    if (!isInteractive) acquireWakeLock()
+                    pttAdapter.onPttDown(recvMs)
+                }
+
+                RedKeyHelper.ACTION_PTT_UP,
+                RedKeyHelper.ACTION_MOTO_PTT_UP -> {
+                    pttAdapter.onPttUp(recvMs)
+                    scheduleWakeLockReleaseIfIdle()
+                }
+
+                RedKeyHelper.ACTION_PTT_SINGLE -> {
+                    // Single-shot PTT fallback if firmware does not emit .down/.up
+                    val act = if (prefs.longPressAction != KeyAction.NONE) {
+                        prefs.longPressAction
+                    } else {
+                        prefs.singlePressAction
+                    }
+                    if (act != KeyAction.NONE) {
+                        triggerGesture("PTT_SINGLE", act)
+                    }
+                }
+            }
         }
     }
 
@@ -64,7 +139,6 @@ class AiKeyAccessibilityService : AccessibilityService() {
             "MotoSilencer:KeyGesture"
         ).apply { setReferenceCounted(false) }
 
-        // Ensure key-event filtering flag is active even if XML metadata wasn't refreshed
         serviceInfo?.let { info ->
             if ((info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) == 0) {
                 info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
@@ -81,11 +155,17 @@ class AiKeyAccessibilityService : AccessibilityService() {
             onTrace = { msg -> DebugLog.v("Gesture", msg) }
         )
 
+        pttAdapter = PttGestureAdapter(
+            detector = gestureDetector,
+            isGhostUpFilterEnabled = { prefs.shouldFilterPttGhostUp() },
+            onTrace = { msg -> DebugLog.v("PTT-Adapter", msg) }
+        )
+
         syncDetectorConfig()
         prefs.registerListener(prefListener)
 
         runCatching {
-            val filter = IntentFilter().apply {
+            val screenFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
@@ -93,11 +173,30 @@ class AiKeyAccessibilityService : AccessibilityService() {
             ContextCompat.registerReceiver(
                 this,
                 screenReceiver,
-                filter,
+                screenFilter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
         }.onFailure { err ->
             DebugLog.e("Service", "Failed to register screen receiver", err)
+        }
+
+        runCatching {
+            val pttFilter = IntentFilter().apply {
+                addAction(RedKeyHelper.ACTION_PTT_DOWN)
+                addAction(RedKeyHelper.ACTION_PTT_UP)
+                addAction(RedKeyHelper.ACTION_PTT_SINGLE)
+                addAction(RedKeyHelper.ACTION_MOTO_PTT_DOWN)
+                addAction(RedKeyHelper.ACTION_MOTO_PTT_UP)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                pttReceiver,
+                pttFilter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            DebugLog.i("Service", "Registered Motorola PTT broadcast receiver")
+        }.onFailure { err ->
+            DebugLog.e("Service", "Failed to register PTT broadcast receiver", err)
         }
 
         val info = serviceInfo
@@ -105,11 +204,13 @@ class AiKeyAccessibilityService : AccessibilityService() {
             (info.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_REQUEST_FILTER_KEY_EVENTS) != 0
         val flagFilter = info != null &&
             (info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) != 0
+        val pttSys = RedKeyHelper.isMotoPttEnabled(this)
 
         DebugLog.i(
             "Service",
-            "onServiceConnected | bound=(keyCode=${prefs.boundKeyCode}, scanCode=${prefs.boundScanCode}, name='${prefs.boundKeyName}') " +
-                "| capFilterKeys=$canFilter flagFilterKeys=$flagFilter flags=0x${(info?.flags ?: 0).toString(16)}"
+            "onServiceConnected | source=${prefs.triggerSource.prefValue} motoPttEnable=$pttSys " +
+                "| bound=(keyCode=${prefs.boundKeyCode}, scanCode=${prefs.boundScanCode}, name='${prefs.boundKeyName}') " +
+                "| capFilterKeys=$canFilter flagFilterKeys=$flagFilter ghostFilter=${prefs.shouldFilterPttGhostUp()}"
         )
     }
 
@@ -128,9 +229,9 @@ class AiKeyAccessibilityService : AccessibilityService() {
         val keyCodeName = KeyEvent.keyCodeToString(event.keyCode)
         val actionName = keyActionName(event.action)
         val flagsStr = describeFlags(event.flags)
-        val matched = isBoundAiKey(event)
+        val matched = isBoundRawKey(event)
 
-        val captureCb = captureListener
+        val captureCb = keyCaptureListener
         if (captureCb != null) {
             DebugLog.i(
                 "Capture",
@@ -139,10 +240,8 @@ class AiKeyAccessibilityService : AccessibilityService() {
                     "pid=0x${(device?.productId ?: 0).toString(16)} source=0x${event.source.toString(16)} " +
                     "flags=0x${event.flags.toString(16)}[$flagsStr] interactive=$isInteractive"
             )
-            // Capture on ACTION_DOWN (repeat 0) and ignore standard navigation/power keys to prevent lockouts
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                val ignored = isReservedNavigationKey(event.keyCode)
-                if (ignored) {
+                if (isReservedNavigationKey(event.keyCode)) {
                     DebugLog.w("Capture", "Ignored reserved key $keyCodeName (${event.keyCode})")
                     return false
                 }
@@ -161,7 +260,6 @@ class AiKeyAccessibilityService : AccessibilityService() {
             return matched
         }
 
-        // Verbose key logging (privacy-safe: skips standard typing keys unless bound)
         val shouldLogKey = matched ||
             (prefs.logAllHardwareKeys && !isTypingKey(event.keyCode))
         if (shouldLogKey) {
@@ -200,11 +298,7 @@ class AiKeyAccessibilityService : AccessibilityService() {
                     releaseWakeLock()
                 } else {
                     gestureDetector.onKeyUp(event.eventTime)
-                    if (prefs.doublePressAction == KeyAction.NONE) {
-                        releaseWakeLock()
-                    } else {
-                        mainHandler.postDelayed({ releaseWakeLock() }, prefs.doublePressWindowMs + 150L)
-                    }
+                    scheduleWakeLockReleaseIfIdle()
                 }
             }
 
@@ -214,7 +308,6 @@ class AiKeyAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Consume matched key events so Moto AI doesn't overlap our gesture
         return true
     }
 
@@ -228,8 +321,8 @@ class AiKeyAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed({ releaseWakeLock() }, 250L)
     }
 
-    private fun isBoundAiKey(event: KeyEvent): Boolean {
-        if (!prefs.hasBoundKey) return false
+    private fun isBoundRawKey(event: KeyEvent): Boolean {
+        if (prefs.triggerSource != TriggerSource.KEY_EVENT || !prefs.hasBoundRawKeyEvent) return false
         val savedCode = prefs.boundKeyCode
         val savedScan = prefs.boundScanCode
 
@@ -248,10 +341,18 @@ class AiKeyAccessibilityService : AccessibilityService() {
         runCatching {
             wakeLock?.let {
                 if (!it.isHeld) {
-                    it.acquire(2500L)
-                    DebugLog.v("WakeLock", "Acquired brief PARTIAL_WAKE_LOCK (2500ms)")
+                    it.acquire(3000L)
+                    DebugLog.v("WakeLock", "Acquired brief PARTIAL_WAKE_LOCK (3000ms)")
                 }
             }
+        }
+    }
+
+    private fun scheduleWakeLockReleaseIfIdle() {
+        if (prefs.doublePressAction == KeyAction.NONE) {
+            releaseWakeLock()
+        } else {
+            mainHandler.postDelayed({ releaseWakeLock() }, prefs.doublePressWindowMs + 150L)
         }
     }
 
@@ -272,7 +373,9 @@ class AiKeyAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         DebugLog.w("Service", "onInterrupt")
-        if (::gestureDetector.isInitialized) {
+        if (::pttAdapter.isInitialized) {
+            pttAdapter.reset()
+        } else if (::gestureDetector.isInitialized) {
             gestureDetector.onCancel()
         }
         releaseWakeLock()
@@ -297,7 +400,10 @@ class AiKeyAccessibilityService : AccessibilityService() {
             runCatching { prefs.unregisterListener(prefListener) }
         }
         runCatching { unregisterReceiver(screenReceiver) }
-        if (::gestureDetector.isInitialized) {
+        runCatching { unregisterReceiver(pttReceiver) }
+        if (::pttAdapter.isInitialized) {
+            pttAdapter.reset()
+        } else if (::gestureDetector.isInitialized) {
             gestureDetector.onCancel()
         }
         releaseWakeLock()
@@ -319,7 +425,10 @@ class AiKeyAccessibilityService : AccessibilityService() {
         private var instance: AiKeyAccessibilityService? = null
 
         @Volatile
-        var captureListener: ((CapturedKey) -> Unit)? = null
+        var keyCaptureListener: ((CapturedKey) -> Unit)? = null
+
+        @Volatile
+        var pttCaptureListener: ((action: String, recvMs: Long) -> Unit)? = null
 
         fun serviceCapabilitiesSummary(): String {
             val svc = instance ?: return "not_connected"

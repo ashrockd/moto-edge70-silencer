@@ -16,4 +16,5 @@
     <string name="mode_dnd">Do Not Disturb</string>
 
     <string name="adb_redkey_cmd">adb shell am start -n com.motorola.mykey/.activity.RedKeyActivity</string>
+    <string name="adb_walkie_talkie_cmd">adb shell settings put system ptt_enable 1 &amp;&amp; adb shell settings put system tap_app_quick_press_hold android.intent.action.PTT</string>
 </resources>

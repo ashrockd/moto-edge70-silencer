@@ -2,7 +2,6 @@ package com.ashrockd.motosilencer
 
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
@@ -34,9 +33,6 @@ object DebugLog {
     private var logFile: File? = null
 
     @Volatile
-    private var appContext: Context? = null
-
-    @Volatile
     var verboseEnabled: Boolean = true
 
     @Volatile
@@ -44,7 +40,6 @@ object DebugLog {
 
     fun init(context: Context, verbose: Boolean) {
         val ctx = context.applicationContext
-        appContext = ctx
         verboseEnabled = verbose
         val file = File(ctx.filesDir, LOG_FILE_NAME)
         logFile = file
@@ -181,13 +176,18 @@ object DebugLog {
         sb.appendLine("Alarm Vol: ${am.getStreamVolume(AudioManager.STREAM_ALARM)}/${am.getStreamMaxVolume(AudioManager.STREAM_ALARM)}")
         sb.appendLine()
         sb.appendLine("--- Motorola AI Key Package ---")
-        sb.appendLine(describeMotoMyKey(context))
+        sb.appendLine(RedKeyHelper.dumpMotoKeyPackageDetails(context))
+        sb.appendLine()
+        sb.appendLine("--- Motorola Key Settings ---")
+        sb.appendLine(RedKeyHelper.readMotoKeySettingsSnapshot(context))
         sb.appendLine()
         sb.appendLine("--- Input Devices (Keyboard/Key Sources) ---")
         sb.appendLine(describeInputDevices())
         sb.appendLine()
         sb.appendLine("--- App Config ---")
+        sb.appendLine("Trigger Source: ${prefs.triggerSource.prefValue}")
         sb.appendLine("Bound Key: keyCode=${prefs.boundKeyCode} scanCode=${prefs.boundScanCode} name='${prefs.boundKeyName}' device='${prefs.boundDeviceName}'")
+        sb.appendLine("PTT Quirk Mode: ${prefs.pttQuirkMode.prefValue} (calibrated=${prefs.pttGhostUpCalibrated}, activeFilter=${prefs.shouldFilterPttGhostUp()})")
         sb.appendLine("Long Press Action: ${prefs.longPressAction.prefValue} (${prefs.longPressMs}ms)")
         sb.appendLine("Double Press Action: ${prefs.doublePressAction.prefValue} (${prefs.doublePressWindowMs}ms)")
         sb.appendLine("Single Press Action: ${prefs.singlePressAction.prefValue}")
@@ -230,33 +230,6 @@ object DebugLog {
             }
             if (lines.isEmpty()) "(no keyboard/button input devices found)" else lines.joinToString("\n")
         }.getOrElse { "InputDevice probe failed: ${it.message}" }
-    }
-
-    private fun describeMotoMyKey(context: Context): String {
-        val pm = context.packageManager
-        val pkg = "com.motorola.mykey"
-        return try {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(pkg, 0)
-            }
-            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
-            val intent = RedKeyHelper.redKeyIntent()
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.resolveActivity(intent, 0)
-            }
-            val exported = resolved?.activityInfo?.exported
-            "Installed: $pkg v${info.versionName} ($verCode) | RedKeyActivity resolved=${resolved != null}, exported=$exported"
-        } catch (e: PackageManager.NameNotFoundException) {
-            "Not installed or hidden by package visibility: $pkg"
-        } catch (e: Throwable) {
-            "Probe failed: ${e.javaClass.simpleName}: ${e.message}"
-        }
     }
 
     fun ringerModeName(mode: Int): String = when (mode) {

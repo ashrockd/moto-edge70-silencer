@@ -42,6 +42,7 @@
             android:label="@string/trampoline_label"
             android:launchMode="singleInstance"
             android:noHistory="true"
+            android:showWhenLocked="true"
             android:taskAffinity=""
             android:theme="@style/Theme.MotoSilencer.Transparent">
             <intent-filter>
@@ -89,6 +90,14 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".SilencerBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.ashrockd.motosilencer.ACTION_TOGGLE_BROADCAST" />
+            </intent-filter>
+        </receiver>
 
         <!-- FileProvider for exporting debug report .txt files safely -->
         <provider

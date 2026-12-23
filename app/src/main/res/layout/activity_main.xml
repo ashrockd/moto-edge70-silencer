@@ -231,7 +231,7 @@
                             android:id="@+id/tvAccessibilityStatus"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Intercepts the AI Key in background"
+                            android:text="Receives Moto PTT broadcasts &amp; keys"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -315,6 +315,50 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Allow" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="8dp"
+                    android:background="@color/divider" />
+
+                <!-- Motorola Walkie-Talkie / PTT Routing -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Moto Walkie-Talkie / Key Routing"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvMotoPttStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Checking ptt_enable..."
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSetupMotoPtt"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Setup" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -424,7 +468,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="Long press duration: 450 ms"
+                    android:text="Long press duration: 350 ms"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -433,8 +477,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:stepSize="25"
-                    android:value="450"
-                    android:valueFrom="250"
+                    android:value="350"
+                    android:valueFrom="150"
                     android:valueTo="1000" />
 
                 <com.google.android.material.textfield.TextInputLayout
@@ -460,6 +504,20 @@
 
                     <AutoCompleteTextView
                         android:id="@+id/ddSinglePress"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="none" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:hint="Android 17 instant PTT.up filter">
+
+                    <AutoCompleteTextView
+                        android:id="@+id/ddPttQuirk"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:inputType="none" />
@@ -528,7 +586,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Optional RedKeyActivity Helper Card -->
+        <!-- Motorola MyKey / Android 17 / RedKey Helper Card -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -548,7 +606,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="4. Optional RedKeyActivity Helper"
+                    android:text="4. Motorola MyKey &amp; RedKey Helpers"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -557,7 +615,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Motorola's hidden RedKeyActivity lets you launch 'Silencer Toggle' directly from the AI key without Accessibility (usually single-press only). Use this as a fallback if Android 17 blocks key events."
+                    android:text="On Android 17 (MyKey v2.1+), Motorola intercepts the AI Key in system_server and removed RedKeyActivity on some builds. Use Walkie-Talkie mode (for Long Press) OR Android 17's native Settings → Gestures → Physical Key → AI Key → Double Press → Launch App → Silencer Toggle."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -573,7 +631,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Open RedKeyActivity" />
+                        android:text="Open RedKey / MyKey" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnCopyAdb"
@@ -581,7 +639,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:text="Copy ADB" />
+                        android:text="Copy PTT ADB" />
                 </LinearLayout>
 
                 <TextView
@@ -591,7 +649,7 @@
                     android:background="@color/surface_subtle"
                     android:fontFamily="monospace"
                     android:padding="10dp"
-                    android:text="@string/adb_redkey_cmd"
+                    android:text="@string/adb_walkie_talkie_cmd"
                     android:textColor="@color/text_primary"
                     android:textSize="11sp" />
 
@@ -633,7 +691,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="100% offline. Includes device info, permissions, Moto AI Key status, keyCodes/scanCodes, gesture timing, and ringer/haptic results."
+                    android:text="100% offline. Captures Android 17 build info, MyKey activities/settings, PTT broadcasts, keyCodes/scanCodes, gesture timings, and ringer results."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
